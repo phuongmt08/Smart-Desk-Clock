@@ -1,0 +1,54 @@
+/**
+ * @file       bsp_rtc.h
+ * @copyright  Copyright (C) 2019 ITRVN
+ * @license    Fiot License
+ * @version    1.0.0
+ * @date       2025-08-06
+
+ * @author     Phuong Mai
+ *
+ * @brief      BSP for DS1307 RTC. Provides APIs to read/write time using
+ *             calendar_t for application layers.
+ *
+ * @note       Call bsp_rtc_init() before other functions. Returned weekday
+ *             strings are constant and must not be modified.
+ *
+ * @example
+ */
+/* Define to prevent recursive inclusion ------------------------------ */
+#ifndef __BSP_RTC_H
+#define __BSP_RTC_H
+/* Includes ----------------------------------------------------------- */
+#include "ds1307.h"
+#include <stdbool.h>
+/* Public macros ----------------------------------------------------- */
+
+/* Public enumerate/structure ----------------------------------------- */
+typedef enum {
+	BSP_RTC_MODE_24H = 0, BSP_RTC_MODE_12H = 1
+} bsp_rtc_hour_mode_t;
+
+/* Public function prototypes ----------------------------------------- */
+
+/**
+ * @brief Initializes the DS1307 RTC via BSP layer and logs the result.
+ *
+ * This function sets up the DS1307 hardware interface, checks device readiness,
+ * and prints the initialization status to the debug output.
+ * No return value; success or error is reported via printf.
+ */
+bool bsp_rtc_init(void);
+
+ds1307_err_t bsp_get_time(ds1307_time_t *time);
+
+ds1307_err_t bsp_set_time(const ds1307_time_t *time);
+
+ds1307_err_t bsp_get_date(ds1307_date_t *date);
+
+ds1307_err_t bsp_set_date(const ds1307_date_t *date);
+
+uint32_t bsp_rtc_get_seconds_in_day(void);
+
+const char* bsp_rtc_get_weekday_name(uint8_t weekday);
+#endif  //__BSP_RTC_H
+/* End of file -------------------------------------------------------- */

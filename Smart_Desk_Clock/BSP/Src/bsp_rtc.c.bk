@@ -1,0 +1,103 @@
+/**
+ * @file       bsp_rtc.c
+ * @copyright  Copyright (C) 2019 ITRVN
+ * @license    Fiot License
+ * @version    1.0.0
+ * @date       2025-08-06
+
+ * @author     Phuong Mai
+ *
+ * @brief      BSP for DS1307 RTC. Provides APIs to read/write time using
+ *             calendar_t for application layers.
+ *
+ * @note       Call bsp_rtc_init() before other functions. Returned weekday
+ *             strings are constant and must not be modified.
+ *
+ * @example
+ *     }
+ */
+/* Includes ----------------------------------------------------------- */
+#include "bsp_rtc.h"
+/* Private macros ----------------------------------------------------- */
+#define BSP_RTC_I2C_HANDLE        hi2c2
+#define BSP_RTC_TIMEOUT_MS 100u
+#define DS1307_ADDRESS (0x68 << 1)
+
+/* Private enumerate/structure ---------------------------------------- */
+/* Public variables --------------------------------------------------- */
+extern I2C_HandleTypeDef BSP_RTC_I2C_HANDLE;
+/* Private variables -------------------------------------------------- */
+static const char *weekday_names[] = { "Invalid", "Mon", "Tue", "Wed", "Thur", "Fri", "Sat", "Sun" };
+static ds1307_t rtc;
+
+/* Private function prototypes ---------------------------------------- */
+static bool i2c_is_ready (uint8_t addr);
+static bool i2c_read_at  (uint8_t addr, uint8_t reg, uint8_t *p_data, uint16_t len);
+static bool i2c_write_at (uint8_t addr, uint8_t reg, uint8_t *p_data, uint16_t len);
+
+/* Function definitions ----------------------------------------------- */
+
+bool bsp_rtc_init(void)
+{
+    rtc.dev_addr            = DS1307_ADDRESS;
+    rtc.i2c_is_device_ready = i2c_is_ready;
+    rtc.i2c_read_at         = i2c_read_at;
+    rtc.i2c_write_at        = i2c_write_at;
+
+    return (ds1307_init(&rtc) == DS1307_OK);
+}
+
+
+ds1307_err_t bsp_get_time(ds1307_time_t *time)
+{
+    if (!time) return DS1307_ERR_PARAM;
+    return ds1307_get_time(&rtc, time);
+}
+
+ds1307_err_t bsp_set_time(const ds1307_time_t *time)
+{
+    if (!time) return DS1307_ERR_PARAM;
+    return ds1307_set_time(&rtc, time);
+}
+
+ds1307_err_t bsp_get_date(ds1307_date_t *date)
+{
+    if (!date) return DS1307_ERR_PARAM;
+    return ds1307_get_date(&rtc, date);
+}
+
+ds1307_err_t bsp_set_date(const ds1307_date_t *date)
+{
+    if (!date) return DS1307_ERR_PARAM;
+    return ds1307_set_date(&rtc, date);
+}
+uint32_t bsp_rtc_get_seconds_in_day(void)
+{
+    ds1307_time_t time;
+    if (ds1307_get_time(&rtc, &time) != DS1307_OK) {
+        return 0u;
+    }
+    return (uint32_t)time.hours * 3600u + (uint32_t)time.minutes * 60u + (uint32_t)time.seconds;
+}
+
+
+const char *bsp_rtc_get_weekday_name(uint8_t weekday)
+{
+  return (weekday >= 1u && weekday <= 7u) ? weekday_names[weekday] : weekday_names[0];
+}
+/* Private definitions ----------------------------------------------- */
+
+static bool i2c_is_ready(uint8_t addr)
+{
+    return (HAL_I2C_IsDeviceReady(&BSP_RTC_I2C_HANDLE, addr, 1, BSP_RTC_TIMEOUT_MS) == HAL_OK);
+}
+
+static bool i2c_read_at(uint8_t addr, uint8_t reg, uint8_t *p_data, uint16_t len)
+{
+    return (HAL_I2C_Mem_Read(&BSP_RTC_I2C_HANDLE, addr, reg, I2C_MEMADD_SIZE_8BIT, p_data, len, BSP_RTC_TIMEOUT_MS) == HAL_OK);
+}
+static bool i2c_write_at(uint8_t addr, uint8_t reg, uint8_t *p_data, uint16_t len)
+{
+    return (HAL_I2C_Mem_Write(&BSP_RTC_I2C_HANDLE, addr, reg,I2C_MEMADD_SIZE_8BIT, p_data,len, BSP_RTC_TIMEOUT_MS) == HAL_OK);
+}
+

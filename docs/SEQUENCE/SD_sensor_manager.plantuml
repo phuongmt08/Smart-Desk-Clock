@@ -1,0 +1,142 @@
+@startuml Sequence Diagram - srv_sensor_manager (FULL)
+
+actor App
+participant "Sensor Manager\n(srv_sensor_manager)" as S
+participant "MW CBuffer\n(mw_struct_cbuffer_*)" as CBuf
+participant "MW Filter\n(mw_median_filter / mw_average_filter)" as MF
+participant "BSP Temp/Humid\n(bsp_temp_humid_*)" as TH
+participant "BSP Dust\n(bsp_dust_*)" as Dust
+participant "BSP Flash\n(bsp_flash_*)" as Flash
+participant "BSP RTC\n(rtc_*)" as RTC
+
+== Initialization ==
+App -> S: srv_sensor_manager_init(mgr)
+activate S
+S -> Flash: bsp_flash_dual_init(&flash_storage, sector6, size, sector7, size)
+Flash --> S: ok
+
+S -> CBuf: mw_struct_cbuffer_init(&raw_cbuf, raw_buffer_data,\n sizeof(sensor_sample_t), mgr->sensitive_of_filter)
+CBuf --> S: ok
+S -> CBuf: mw_struct_cbuffer_init(&filtered_cbuf, filtered_buffer_data,\n sizeof(sensor_sample_t), DEFAULT_FILTERED_SAMPLES_AVG)
+CBuf --> S: ok
+S -> CBuf: mw_struct_cbuffer_init(&output_cbuf, output_buffer_data,\n sizeof(bsp_flash_data_sensor_t), OUTPUT_POINTS)
+CBuf --> S: ok
+
+S -> S: last_save_time = 0
+
+S -> TH: bsp_temp_humid_init()
+TH --> S: ok
+S -> Dust: bsp_dust_init()
+Dust --> S: ok
+S --> App: return
+deactivate S
+
+newpage
+== Periodic Update ==
+App -> S: srv_sensor_manager_update(mgr, date, time)
+activate S
+
+S -> S: sensor_sample_take(&new_sample)
+activate S
+S -> TH: bsp_temp_humid_get_data(&temp,&hum)
+TH --> S: temp, hum (or error→defaults)
+S -> Dust: bsp_dust_get_data(&pm25)
+Dust --> S: pm25 (or error→default)
+deactivate S
+
+S -> CBuf: mw_struct_cbuffer_write(&raw_cbuf, &new_sample)
+CBuf --> S: ok
+
+S -> CBuf: mw_struct_cbuffer_count(&raw_cbuf)
+CBuf --> S: n_raw
+
+alt n_raw >= mgr->sensitive_of_filter
+  S -> MF: mw_median_filter(&raw_cbuf, mgr->sensitive_of_filter, &median)
+  MF --> S: median
+  S -> CBuf: mw_struct_cbuffer_write(&filtered_cbuf, &median)
+  CBuf --> S: ok
+  S -> CBuf: mw_struct_cbuffer_reset(&raw_cbuf)
+  CBuf --> S: ok
+
+  S -> S: compute time_per_median and filtered_for_average\n(= round(SAVE_INTERVAL_SEC / time_per_median))\nclamp to [1..MAX_FILTERED_SAMPLES]
+  S -> S: timestamp = srv_sensor_manager_get_epoch(date, time)
+
+  alt timestamp == 0  (RTC not available)
+    S --> App: return (no-save this cycle)
+    deactivate S
+  else
+    S -> CBuf: mw_struct_cbuffer_count(&filtered_cbuf)
+    CBuf --> S: n_filtered
+
+    alt n_filtered >= filtered_for_average\nand (last_save_time==0 or timestamp - last_save_time >= SAVE_INTERVAL_SEC)
+      S -> MF: mw_average_filter(&filtered_cbuf, filtered_for_average, &avg_data)
+      MF --> S: avg_data
+      S -> S: avg_data.timestamp = timestamp
+      S -> Flash: bsp_flash_write_sensor(&flash_storage, &avg_data)
+      Flash --> S: status
+      S -> CBuf: mw_struct_cbuffer_write(&output_cbuf, &avg_data)
+      CBuf --> S: ok
+      S -> CBuf: mw_struct_cbuffer_reset(&filtered_cbuf)
+      CBuf --> S: ok
+      S -> S: last_save_time = timestamp
+    else
+      note right of S
+        Not enough filtered samples
+        or save interval not reached
+      end note
+    end
+  end
+else
+  note right of S
+    Waiting for more raw samples
+  end note
+end
+
+S --> App: done
+deactivate S
+
+newpage
+== Read Flash (History) ==
+App -> S: srv_sensor_manager_read_flash(mgr, now_ts, duration_sec,\n out[], max_entries, out_count)
+activate S
+S -> Flash: bsp_flash_read_sensor_recent(&flash_storage,\n now_ts, duration_sec,\n raw_entries[max_entries], max_entries)
+Flash --> S: count
+
+alt count == 0
+  S -> S: *out_count = 0
+  S --> App: SRV_SENSOR_ERR_EMPTY
+  deactivate S
+else
+  loop i = 0..count-1
+    S -> S: out[i].timestamp = raw_entries[i].timestamp\nout[i].temperature = raw_entries[i].temperature\nout[i].humidity = raw_entries[i].humidity\nout[i].pm25 = raw_entries[i].pm25\nout[i].aqi = raw_entries[i].aqi
+  end
+  S -> S: *out_count = count
+  S --> App: SRV_SENSOR_OK
+  deactivate S
+end
+
+newpage
+== Get Latest ==
+App -> S: srv_sensor_manager_get_latest(mgr, out)
+activate S
+S -> Flash: bsp_flash_read_sensor_recent(&flash_storage,\n 0, 0, &latest, 1)
+Flash --> S: count
+
+alt count == 0
+  S --> App: SRV_SENSOR_ERR_EMPTY
+  deactivate S
+else
+  S -> S: out <- latest (copy all fields)
+  S --> App: SRV_SENSOR_OK
+  deactivate S
+end
+
+newpage
+== Get Epoch ==
+App -> S: srv_sensor_manager_get_epoch(date, time)
+activate S
+S -> RTC: rtc_datetime_to_epoch(date, time)
+RTC --> S: epoch (or 0 on invalid)
+S --> App: epoch
+deactivate S
+@enduml

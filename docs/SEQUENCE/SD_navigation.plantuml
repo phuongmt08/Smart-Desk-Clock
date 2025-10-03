@@ -1,0 +1,36 @@
+@startuml Sequence Diagram - srv_navigation Service
+
+actor App
+participant "srv_navigation" as NAV
+participant "BSP Touch\n(bsp_touch_*)" as TOUCH
+
+== Initialization ==
+App -> NAV: srv_navigation_init(ctx)
+activate NAV
+NAV -> TOUCH: bsp_touch_init()
+TOUCH --> NAV: ok
+NAV --> App: return
+deactivate NAV
+
+== Reset ==
+App -> NAV: srv_navigation_reset(ctx)
+activate NAV
+NAV -> NAV: clear context\n(screen, indices, flags)
+NAV --> App: return
+deactivate NAV
+
+== Periodic Update ==
+App -> NAV: srv_navigation_update(ctx)
+activate NAV
+NAV -> TOUCH: bsp_touch_poll()
+TOUCH --> NAV: touch_event
+alt touch_event == NONE
+  NAV -> NAV: no state change
+else
+  NAV -> NAV: dispatch to handler\n(e.g. home/menu/alarm/func)
+  NAV -> NAV: update ctx.screen / ctx.substate
+end
+NAV --> App: return
+deactivate NAV
+
+@enduml

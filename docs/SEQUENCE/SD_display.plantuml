@@ -1,0 +1,39 @@
+@startuml Sequence Diagram - srv_display Service
+
+actor App
+participant "srv_display" as DISP
+participant "BSP Display\n(bsp_display_*)" as BSP
+
+== Initialization ==
+App -> DISP: srv_display_init()
+activate DISP
+DISP -> BSP: bsp_display_init()
+BSP --> DISP: ok
+DISP --> App: return
+deactivate DISP
+
+== Update / Render ==
+App -> DISP: srv_display_update()
+activate DISP
+DISP -> BSP: bsp_display_flush()
+BSP --> DISP: done
+DISP --> App: return
+deactivate DISP
+
+== Draw Text ==
+App -> DISP: srv_display_draw_text(x,y,text)
+activate DISP
+DISP -> BSP: bsp_display_draw_text(x,y,text)
+BSP --> DISP: done
+DISP --> App: return
+deactivate DISP
+
+== Draw Bitmap ==
+App -> DISP: srv_display_draw_bitmap(x,y,bitmap)
+activate DISP
+DISP -> BSP: bsp_display_draw_bitmap(x,y,bitmap)
+BSP --> DISP: done
+DISP --> App: return
+deactivate DISP
+
+@enduml

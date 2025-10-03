@@ -1,0 +1,65 @@
+@startuml Smart Desk Clock
+
+actor User
+participant "Command Processor\n(app_command_processor)" as CP
+participant "Task Scheduler\n(srv_task_scheduler)" as Sched
+participant "Touch/Keypad\n(BSP Touch)" as Touch
+participant "Navigation FSM\n(srv_navigation)" as Nav
+participant "Display Service\n(srv_display -> SSD1306)" as Disp
+participant "RTC\n(bsp_rtc)" as RTC
+participant "Sensor Manager\n(srv_sensor_manager)" as Sensor
+participant "Buzzer/Notify\n(bsp_notify)" as Buzz
+participant "User Config\n(srv_user_config)" as UCfg
+database "Flash Storage\n(bsp_flash / eeprom emul)" as Flash
+
+== Boot / Load settings ==
+CP -> UCfg: init()
+UCfg -> Flash: read config blob
+Flash --> UCfg: bytes (settings, alarms, sampling)
+UCfg --> CP: applied config
+CP -> Disp: apply display mode (light/dark, 12/24h)
+
+== Idle & periodic updates ==
+Sched -> RTC: get time/date
+Sched -> Sensor: read samples
+Sched -> CP: tick()
+CP -> Nav: update(state/events)
+CP -> Disp: redraw if screen changed
+Sensor --> CP: latest data
+RTC --> CP: time/date
+
+== User navigates UI ==
+User -> Touch: tap/click/hold
+Touch -> Nav: input events
+Nav --> CP: screen/substate changes
+CP -> Disp: draw current screen
+
+== Function screens (generic) ==
+CP -> Disp: render UI (home/menu/function)
+alt Stopwatch
+  CP -> Disp: show running/paused
+else Countdown
+  CP -> Disp: show presets/custom
+  CP -> Buzz: beep when finished
+end
+
+== Edit settings / alarms ==
+User -> Touch: confirm changes
+CP -> UCfg: update in-RAM config
+UCfg -> Flash: write config blob (atomic/CRC)
+Flash --> UCfg: write OK
+UCfg --> CP: commit done
+CP -> Disp: reflect new settings
+
+== Alarm flow ==
+Sched -> CP: alarm due?
+CP -> Buzz: play tone (one-shot)
+CP -> Disp: show alarm notification
+User -> Touch: Dismiss/Snooze
+CP -> Buzz: stop or snooze
+
+== Inactivity auto-return ==
+Sched -> CP: inactivity timeout
+CP -> Nav: go HOME
+
+@enduml

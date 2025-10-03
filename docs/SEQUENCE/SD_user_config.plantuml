@@ -1,0 +1,98 @@
+@startuml Sequence Diagram - srv_user_config Service
+
+actor App
+participant "srv_user_config" as CFG
+participant "BSP Flash\n(bsp_flash_dual, read/write)" as FLASH
+
+== Initialization ==
+App -> CFG: srv_user_config_init(config)
+activate CFG
+CFG -> FLASH: bsp_flash_dual_init(&g_flash_dual, sector6, size, sector7, size)
+FLASH --> CFG: status
+alt status != BSP_FLASH_OK
+  CFG --> App: SRV_USER_CONFIG_ERR_FLASH_INIT
+  deactivate CFG
+else
+  CFG -> CFG: srv_user_config_load(config)
+  activate CFG
+  CFG -> FLASH: bsp_flash_read_config(&g_flash_dual, config, sizeof)
+  FLASH --> CFG: bytes_read
+  alt bytes_read != sizeof(config)
+    CFG --> App: SRV_USER_CONFIG_ERR_CORRUPTED
+  else
+    CFG --> App: SRV_USER_CONFIG_OK
+  end
+  deactivate CFG
+end
+
+== Load ==
+App -> CFG: srv_user_config_load(config)
+activate CFG
+CFG -> FLASH: bsp_flash_read_config(&g_flash_dual, config, sizeof)
+FLASH --> CFG: bytes_read
+alt bytes_read != sizeof
+  CFG --> App: SRV_USER_CONFIG_ERR_CORRUPTED
+else
+  CFG --> App: SRV_USER_CONFIG_OK
+end
+deactivate CFG
+
+== Save ==
+App -> CFG: srv_user_config_save(config)
+activate CFG
+CFG -> FLASH: bsp_flash_write_config(&g_flash_dual, config, sizeof)
+FLASH --> CFG: status
+alt status != BSP_FLASH_OK
+  CFG --> App: SRV_USER_CONFIG_ERR_FLASH_WRITE
+else
+  CFG --> App: SRV_USER_CONFIG_OK
+end
+deactivate CFG
+
+== Reset Defaults ==
+App -> CFG: srv_user_config_reset_defaults(config)
+activate CFG
+CFG -> CFG: set default values\n(clock_mode=0, snooze=2min,\n sampling=2000ms/15, display=dark)
+CFG -> CFG: srv_user_config_save(config)
+CFG -> FLASH: bsp_flash_write_config(...)
+FLASH --> CFG: status
+CFG --> App: SRV_USER_CONFIG_OK
+deactivate CFG
+
+== Get Alarms ==
+App -> CFG: srv_user_config_get_alarms(config, alarms_out, count_out)
+activate CFG
+CFG -> CFG: memcpy(alarms_out, config->alarms)
+CFG -> CFG: *count_out = config->alarm_count
+CFG --> App: SRV_USER_CONFIG_OK
+deactivate CFG
+
+== Set Alarms ==
+App -> CFG: srv_user_config_set_alarms(config, alarms_in, count_in)
+activate CFG
+alt count_in > MAX_ALARMS
+  CFG --> App: SRV_USER_CONFIG_ERR_INVALID_ARG
+else
+  CFG -> CFG: copy alarms_in into config->alarms\nconfig->alarm_count = count_in
+  CFG --> App: SRV_USER_CONFIG_OK
+end
+deactivate CFG
+
+== Get/Set Sampling ==
+App -> CFG: srv_user_config_get_sampling(config, sampling)
+CFG --> App: copy config->sampling
+App -> CFG: srv_user_config_set_sampling(config, sampling)
+CFG --> App: update config->sampling
+
+== Get/Set Display Mode ==
+App -> CFG: srv_user_config_get_display_mode(config, &mode)
+CFG --> App: *mode = config->display_mode
+App -> CFG: srv_user_config_set_display_mode(config, mode)
+alt invalid mode
+  CFG --> App: SRV_USER_CONFIG_ERR_INVALID_ARG
+else
+  CFG -> CFG: config->display_mode = mode
+  CFG --> App: SRV_USER_CONFIG_OK
+end
+
+@enduml

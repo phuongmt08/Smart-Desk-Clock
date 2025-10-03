@@ -1,0 +1,336 @@
+/**
+ * @file       bsp_flash.c
+ * @version    1.0.0
+ * @date       2025-08-12
+ * @author     Phuong Mai
+ * @brief      Region-based Flash logging for STM32F4
+ *
+ * @details
+ *   - Append 32-bit words to a fixed Flash region.
+ *   - Empty slots are marked by 0xFFFFFFFF.
+ *   - When full, erase the sector and restart from base.
+ *   - Includes sensor helpers: 3-word struct packing, write entry,
+ *     and read last 24 hours (96 entries at 15-minute intervals).
+ */
+/* Includes ----------------------------------------------------------- */
+
+#include "bsp_flash.h"
+
+#include "stm32f4xx_hal.h"
+
+#include <string.h>
+/* Private defines ---------------------------------------------------- */
+#ifndef BSP_FLASH_SENSOR_WORDS
+#define BSP_FLASH_SENSOR_WORDS 3u
+#define BSP_FLASH_SENSOR_SIZE  (BSP_FLASH_SENSOR_WORDS * 4u)
+#endif
+
+/* Private enumerate/structure ---------------------------------------- */
+/* Private macros ----------------------------------------------------- */
+/* Public variables --------------------------------------------------- */
+/* Private variables -------------------------------------------------- */
+/* Private function prototypes ---------------------------------------- */
+
+/**
+ * @brief  Find the next write address within a region.
+ *         Scans from @p r->base up to (base + size), returning the first
+ *         empty slot whose @c timestamp is 0xFFFFFFFF (erased Flash pattern).
+ *
+ * @param  r Pointer to an initialized flash region (@ref bsp_flash_region_t).
+ * @return Next write address on success; 0xFFFFFFFF if the region is full or
+ *         @p r is NULL / not initialized.
+ */
+static uint32_t flash_next_word_addr(const bsp_flash_region_t *r);
+/**
+ * @brief  Map a sector base address (enum) to the HAL sector index constant.
+ *         This converts a logical sector base (e.g. FLASH_SECTOR6_ADDR) to the
+ *         corresponding @c FLASH_SECTOR_x value required by HAL erase API.
+ *
+ * @param  addr Sector base address from @ref flash_sector_addr_t.
+ * @return A valid @c FLASH_SECTOR_x index on success; -1 if @p addr is invalid.
+ */
+static int addr_to_sector(uint32_t addr);
+/**
+ * @brief Calculate remaining writable words from a given address in the region.
+ * @param r    Flash region pointer.
+ * @param addr Address to start counting from.
+ * @return Number of 32-bit words available from @p addr to end of region.
+ */
+static uint32_t flash_space_left(const bsp_flash_region_t *r, uint32_t addr);
+/**
+ * @brief Pack a sensor struct into 3 words.
+ * @param s Input sensor data.
+ * @param out_words Output array of 3 words.
+ */
+static void bsp_flash_sensor_pack(const bsp_flash_data_sensor_t *s, uint32_t out_words[3]);
+
+/**
+ * @brief Unpack 3 words into a sensor struct.
+ * @param in_words Input array of 3 words.
+ * @param s Output sensor data.
+ */
+static void bsp_flash_sensor_unpack(const uint32_t in_words[3], bsp_flash_data_sensor_t *s);
+/* Function definitions ----------------------------------------------- */
+
+bsp_flash_status_t bsp_flash_init(bsp_flash_region_t *r, uint32_t start_addr, uint32_t length_bytes)
+{
+  if (!r)
+    return BSP_FLASH_ERR_NULL_PTR;
+  if ((start_addr % 4u) != 0u || (addr_to_sector(start_addr) < 0))
+    return BSP_FLASH_ERR_INVALID_ARG;
+  if (length_bytes < 4u || (length_bytes % 4u) != 0u)
+    return BSP_FLASH_ERR_INVALID_ARG;
+
+  r->base   = start_addr;
+  r->size   = length_bytes;
+  r->inited = 1u;
+  return BSP_FLASH_OK;
+}
+bsp_flash_status_t bsp_flash_erase(const bsp_flash_region_t *r)
+{
+  if (!r || !r->inited)
+    return BSP_FLASH_ERR_PROGRAM;
+
+  int sector = addr_to_sector(r->base);
+  if (sector < 0)
+    return BSP_FLASH_ERR_INVALID_ARG;
+
+  FLASH_EraseInitTypeDef erase        = { 0 };
+  uint32_t               sector_error = 0;
+
+  HAL_FLASH_Unlock();
+  erase.TypeErase    = FLASH_TYPEERASE_SECTORS;
+  erase.VoltageRange = FLASH_VOLTAGE_RANGE_3;
+  erase.Sector       = (uint32_t) sector;
+  erase.NbSectors    = 1;
+  if (HAL_FLASHEx_Erase(&erase, &sector_error) != HAL_OK)
+  {
+    HAL_FLASH_Lock();
+    return BSP_FLASH_ERR_ERASE;
+  }
+  HAL_FLASH_Lock();
+  return BSP_FLASH_OK;
+}
+
+bsp_flash_status_t
+bsp_flash_write_words(const bsp_flash_region_t *r, const uint32_t *words, uint32_t count_words)
+{
+  if (!r || !r->inited)
+    return BSP_FLASH_ERR_INVALID_ARG;
+  if (!words || count_words == 0u)
+    return BSP_FLASH_ERR_NULL_PTR;
+
+  for (uint32_t i = 0; i < count_words; i++)
+  {
+    if (words[i] == 0xFFFFFFFFu)
+      return BSP_FLASH_ERR_INVALID_ARG;
+  }
+
+  if (count_words > r->size)
+    return BSP_FLASH_ERR_NO_SPACE;
+
+  uint32_t addr = flash_next_word_addr(r);
+  if (addr == 0xFFFFFFFFu || count_words > flash_space_left(r, addr))
+  {
+    bsp_flash_status_t st = bsp_flash_erase(r);
+    if (st != BSP_FLASH_OK)
+      return st;
+    addr = r->base;
+  }
+
+  HAL_FLASH_Unlock();
+  for (uint32_t i = 0; i < count_words; ++i)
+  {
+    if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, addr, words[i]) != HAL_OK)
+    {
+      HAL_FLASH_Lock();
+      return BSP_FLASH_ERR_PROGRAM;
+    }
+    addr += 4u;
+  }
+  HAL_FLASH_Lock();
+
+  return BSP_FLASH_OK;
+}
+static inline bsp_flash_status_t bsp_flash_write_word(const bsp_flash_region_t *r, uint32_t word)
+{
+  return bsp_flash_write_words(r, &word, 1u);
+}
+
+uint32_t bsp_flash_read_words(const bsp_flash_region_t *r, uint32_t *buffer, uint32_t max_words)
+{
+  if (!r || !r->inited)
+    return 0u;
+  if (!buffer || max_words == 0)
+    return 0u;
+
+  const uint32_t end   = r->base + r->size;
+  uint32_t       count = 0;
+
+  for (uint32_t addr = r->base; addr < end && count < max_words; addr += 4u)
+  {
+    uint32_t w = *(const uint32_t *) addr;
+    if (w == 0xFFFFFFFFu)
+      break;
+    buffer[count++] = w;
+  }
+  return count;
+}
+uint32_t bsp_flash_used_words(const bsp_flash_region_t *r)
+{
+  if (!r || !r->inited)
+    return 0u;
+  const uint32_t end  = r->base + r->size;
+  uint32_t       used = 0u;
+  for (uint32_t addr = r->base; addr < end; addr += 4u)
+  {
+    if (*(const uint32_t *) addr == 0xFFFFFFFFu)
+      break;
+    used++;
+  }
+  return used;
+}
+
+bsp_flash_status_t bsp_flash_sensor_write(const bsp_flash_region_t *r, const bsp_flash_data_sensor_t *s)
+{
+  if (!r || !r->inited)
+    return BSP_FLASH_ERR_INVALID_ARG;
+  if (!s)
+    return BSP_FLASH_ERR_NULL_PTR;
+
+  uint32_t w[3];
+  bsp_flash_sensor_pack(s, w);
+
+  /* quick guard against erased pattern words */
+  for (uint32_t i = 0; i < 3; ++i)
+  {
+    if (w[i] == 0xFFFFFFFFu)
+      return BSP_FLASH_ERR_INVALID_ARG;
+  }
+
+  return bsp_flash_write_words(r, w, 3u);
+}
+uint32_t bsp_flash_sensor_read_latest(const bsp_flash_region_t *r,
+                                      uint32_t                  tail_count,
+                                      bsp_flash_data_sensor_t  *out,
+                                      uint32_t                  max_entries)
+{
+  if (!r || !r->inited || !out || max_entries == 0 || tail_count == 0)
+    return 0;
+
+  uint32_t used_words   = bsp_flash_used_words(r);
+  uint32_t used_entries = used_words / 3;
+  if (used_entries == 0)
+    return 0;
+
+  uint32_t read_count = tail_count;
+  if (read_count > used_entries)
+    read_count = used_entries;
+  if (read_count > max_entries)
+    read_count = max_entries;
+
+  uint32_t start_index = used_entries - read_count;
+  uint32_t addr        = r->base + start_index * BSP_FLASH_SENSOR_SIZE;
+
+  for (uint32_t i = 0; i < read_count; i++)
+  {
+    const uint32_t *p = (const uint32_t *) (addr + i * BSP_FLASH_SENSOR_SIZE);
+    bsp_flash_sensor_unpack(p, &out[i]);
+  }
+
+  return read_count;
+}
+uint32_t bsp_flash_sensor_read_recent(const bsp_flash_region_t *r,
+                                      uint32_t                  now_ts,
+                                      uint32_t                  duration_sec,
+                                      bsp_flash_data_sensor_t  *out,
+                                      uint32_t                  max_entries)
+{
+  if (!r || !r->inited || !out || max_entries == 0 || duration_sec == 0)
+    return 0;
+
+  uint32_t used_words    = bsp_flash_used_words(r);
+  uint32_t total_entries = used_words / 3;
+  if (total_entries == 0)
+    return 0;
+
+  uint32_t       count     = 0;
+  const uint32_t threshold = now_ts - duration_sec;
+
+  for (int32_t i = total_entries - 1; i >= 0 && count < max_entries; i--)
+  {
+    const uint32_t         *p = (const uint32_t *) (r->base + i * BSP_FLASH_SENSOR_SIZE);
+    bsp_flash_data_sensor_t temp;
+    bsp_flash_sensor_unpack(p, &temp);
+
+    if (temp.timestamp < threshold)
+      break;
+
+    out[count++] = temp;
+  }
+
+  // reverse output
+  for (uint32_t i = 0; i < count / 2; ++i)
+  {
+    bsp_flash_data_sensor_t tmp = out[i];
+    out[i]                      = out[count - 1 - i];
+    out[count - 1 - i]          = tmp;
+  }
+
+  return count;
+}
+/* Private definitions ----------------------------------------------- */
+
+static void bsp_flash_sensor_pack(const bsp_flash_data_sensor_t *s, uint32_t out_words[3])
+{
+  if (!s || !out_words)
+    return;
+  out_words[0] = s->timestamp;
+  out_words[1] = ((uint32_t) s->pm25 << 16) | (uint32_t) s->aqi;
+  out_words[2] = ((uint32_t) (uint16_t) s->humidity << 16) | ((uint32_t) (uint16_t) s->temperature);
+}
+static void bsp_flash_sensor_unpack(const uint32_t in_words[3], bsp_flash_data_sensor_t *s)
+{
+  if (!in_words || !s)
+    return;
+  s->timestamp   = in_words[0];
+  s->aqi         = (uint16_t) (in_words[1] & 0xFFFFu);
+  s->pm25        = (uint16_t) (in_words[1] >> 16);
+  s->temperature = (int16_t) (in_words[2] & 0xFFFFu);
+  s->humidity    = (int16_t) (in_words[2] >> 16);
+}
+static uint32_t flash_space_left(const bsp_flash_region_t *r, uint32_t addr)
+{
+  const uint32_t end = r->base + r->size;
+  return (addr <= end) ? ((end - addr) / 4u) : 0u;
+}
+
+static uint32_t flash_next_word_addr(const bsp_flash_region_t *r)
+{
+  if (!r || !r->inited)
+    return 0xFFFFFFFFu;
+  const uint32_t end = r->base + r->size;
+  for (uint32_t addr = r->base; addr < end; addr += 4u)
+  {
+    if (*(const uint32_t *) addr == 0xFFFFFFFFu)
+      return addr;
+  }
+  return 0xFFFFFFFFu;
+}
+static int addr_to_sector(uint32_t base_addr)
+{
+  switch (base_addr)
+  {
+  case 0x08000000u: return FLASH_SECTOR_0; /* 16 KB */
+  case 0x08004000u: return FLASH_SECTOR_1; /* 16 KB */
+  case 0x08008000u: return FLASH_SECTOR_2; /* 16 KB */
+  case 0x0800C000u: return FLASH_SECTOR_3; /* 16 KB */
+  case 0x08010000u: return FLASH_SECTOR_4; /* 64 KB */
+  case 0x08020000u: return FLASH_SECTOR_5; /* 128 KB */
+  case 0x08040000u: return FLASH_SECTOR_6; /* 128 KB */
+  case 0x08060000u: return FLASH_SECTOR_7; /* 128 KB */
+  default: return -1;
+  }
+}
+
+/* End of file -------------------------------------------------------- */

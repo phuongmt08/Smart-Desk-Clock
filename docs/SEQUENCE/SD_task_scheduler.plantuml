@@ -1,0 +1,49 @@
+@startuml Sequence Diagram - srv_task_scheduler Service
+
+actor App
+participant "srv_task_scheduler" as SCHED
+participant "HAL Timer\n(htim3)" as TIM
+participant "Task Callback" as TASK
+
+== Initialization ==
+App -> SCHED: srv_task_scheduler_init(tick_ms)
+activate SCHED
+SCHED -> SCHED: clear task table
+SCHED -> TIM: HAL_TIM_Base_Start_IT(htim3)
+TIM --> SCHED: ok
+SCHED --> App: SRV_TASK_SCHEDULER_OK
+deactivate SCHED
+
+== Add Task ==
+App -> SCHED: srv_task_scheduler_task_add(cb,arg,period,delay)
+activate SCHED
+SCHED -> SCHED: find free slot\nstore cb,arg,period,next_ms
+SCHED --> App: task_id (>=0 or -1)
+deactivate SCHED
+
+== Start Task ==
+App -> SCHED: srv_task_scheduler_task_start(id)
+activate SCHED
+SCHED -> SCHED: mark task.running = 1
+SCHED --> App: OK
+deactivate SCHED
+
+== Periodic Process ==
+App -> SCHED: srv_task_scheduler_process()
+activate SCHED
+alt s_pend_tick == 0
+  SCHED -> SCHED: nothing to do
+else
+  SCHED -> SCHED: clear s_pend_tick
+  loop for each task
+    alt task.used && task.running && now >= next_ms
+      SCHED -> TASK: task.cb(task.arg)
+      TASK --> SCHED: done
+      SCHED -> SCHED: next_ms += period_ms
+    end
+  end
+end
+SCHED --> App: OK
+deactivate SCHED
+
+@enduml

@@ -1,0 +1,172 @@
+/**
+ * @file       bsp_flash.h
+ * @version    1.0.0
+ * @date       2025-08-12
+ * @author     Phuong Mai
+ * @brief      Region-based Flash logging for STM32F4
+ *
+ * @details
+ *   - Append 32-bit words to a fixed Flash region.
+ *   - Empty slots are marked by 0xFFFFFFFF.
+ *   - When full, erase the sector and restart from base.
+ *   - Includes sensor helpers: 3-word struct packing, write entry,
+ *     and read last 24 hours (96 entries at 15-minute intervals).
+ */
+#ifndef __BSP_FLASH_CONFIG_H
+#define __BSP_FLASH_CONFIG_H
+/* Includes ----------------------------------------------------------- */
+#include <stdint.h>
+/* Public defines ----------------------------------------------------- */
+
+/* Public enumerate/structure ----------------------------------------- */
+/**
+ * @brief Return codes for BSP Flash operations.
+ * @details
+ *  - The implementation favors simple error categories that are actionable at call sites.
+ *  - Some codes (e.g., NO_SPACE) may be reserved for future extensions; the current writer
+ *    auto-erases the sector when full, so NO_SPACE is typically not returned.
+ */
+typedef enum
+{
+  BSP_FLASH_OK = 0,         /**< Operation completed successfully. */
+  BSP_FLASH_ERR_NULL_PTR,   /**< A NULL pointer was passed where a valid pointer is required. */
+  BSP_FLASH_ERR_ERASE,      /**< HAL flash erase failed. */
+  BSP_FLASH_ERR_PROGRAM,    /**< HAL flash programming failed. */
+  BSP_FLASH_ERR_NO_SPACE,   /**< Not enough contiguous space in the region. */
+  BSP_FLASH_ERR_INVALID_ARG /**< Invalid arguments or region not initialized. */
+} bsp_flash_status_t;
+
+/**
+ * @brief Fixed-size record appended to Flash.
+ * @details
+ *  - The structure size must be a multiple of 4 bytes to allow word programming.
+ *  - An erased (empty) slot is identified by @c timestamp == 0xFFFFFFFF.
+ *  - Field semantics are application-specific; the module treats this as an opaque blob
+ *    except for the @c timestamp emptiness check.
+ *
+ * @note Ranges/units (suggested):
+ *  - @c timestamp: free-form (e.g., HAL_GetTick() in ms, or Unix epoch seconds).
+ *                  The value 0xFFFFFFFF is reserved as the "empty" marker and should not be used
+ *                  for valid records.
+ *  - @c aqi:      Air Quality Index (0..65535) or application-defined 16-bit value.
+ *  - @c pm25:     PM2.5 (0..65535, unit: µg/m³) or application-defined 16-bit value.
+ *  - @c temperature: signed degree Celsius in integer steps (-128..127).
+ *  - @c humidity:    signed %RH in integer steps (-128..127).
+ *  - @c padding:     reserved to keep 4-byte alignment; may be repurposed later.
+ */
+typedef struct
+{
+  uint32_t timestamp;  // s
+  uint16_t aqi;
+  uint16_t pm25;
+  int16_t  temperature;
+  int16_t  humidity;
+} bsp_flash_data_sensor_t;
+
+/**
+ * @brief Describes a Flash region used for appending 32-bit words.
+ * @note  @ref size must be a multiple of 4.
+ */
+typedef struct
+{
+  uint32_t base;
+  uint32_t size;
+  uint8_t  inited;
+} bsp_flash_region_t;
+/* Public macros ------------------------------------------------------ */
+/* Public variables --------------------------------------------------- */
+/* Public function prototypes ----------------------------------------- */
+
+/**
+ * @brief  Initialize a Flash region descriptor.
+ * @param  r            Region descriptor to fill (output).
+ * @param  start_addr   Region base address (must be 4-byte aligned and inside a valid sector).
+ * @param  length_bytes Region length in bytes (>= 4 and multiple of 4).
+ * @return BSP_FLASH_OK on success, error otherwise.
+ */
+bsp_flash_status_t bsp_flash_init(bsp_flash_region_t *r, uint32_t start_addr, uint32_t length_bytes);
+
+/**
+ * @brief  Erase exactly one sector that contains @p r->base.
+ * @param  r Initialized region.
+ * @return BSP_FLASH_OK on success, error otherwise.
+ */
+bsp_flash_status_t bsp_flash_erase(const bsp_flash_region_t *r);
+/**
+ * @brief  Append @p count_words 32-bit words into the region.
+ *         If there is not enough contiguous room, the sector is erased once
+ *         and the write restarts from the region base.
+ *
+ * @param  r            Initialized region.
+ * @param  words        Pointer to input words (must not be NULL).
+ * @param  count_words  Number of words to write (> 0).
+ * @return BSP_FLASH_OK on success, error otherwise.
+ *
+ * @note   This function rejects the value 0xFFFFFFFF in @p words because it is
+ *         used as the erased/empty marker.
+ */
+bsp_flash_status_t
+bsp_flash_write_words(const bsp_flash_region_t *r, const uint32_t *words, uint32_t count_words);
+
+/**
+ * @brief  Convenience API to append a single 32-bit word.
+ * @param  r     Initialized region.
+ * @param  word  Word to write (must not be 0xFFFFFFFF).
+ * @return BSP_FLASH_OK on success, error otherwise.
+ */
+static inline bsp_flash_status_t bsp_flash_write_word(const bsp_flash_region_t *r, uint32_t word);
+
+/**
+ * @brief  Read up to @p max_words words starting at the region base,
+ *         stopping at the first 0xFFFFFFFF word or when @p max_words is reached.
+ * @param  r         Initialized region.
+ * @param  buffer    Output buffer (array of uint32_t).
+ * @param  max_words Maximum words to read.
+ * @return Number of words actually read (0 on error or empty region).
+ */
+uint32_t bsp_flash_read_words(const bsp_flash_region_t *r, uint32_t *buffer, uint32_t max_words);
+
+/**
+ * @brief  Count how many words have been written (contiguously from base)
+ *         before the first 0xFFFFFFFF marker.
+ * @param  r Region descriptor.
+ * @return Number of used words (0 if @p r is NULL/not initialized).
+ */
+
+uint32_t bsp_flash_used_words(const bsp_flash_region_t *r);
+
+/**
+ * @brief Append one sensor entry (3 words) to Flash.
+ * @param r Flash region pointer.
+ * @param s Sensor entry to write.
+ * @return BSP_FLASH_OK on success, error code otherwise.
+ */
+bsp_flash_status_t bsp_flash_sensor_write(const bsp_flash_region_t *r, const bsp_flash_data_sensor_t *s);
+/**
+ * @brief Read the last N sensor entries from flash.
+ * @param r Flash region pointer.
+ * @param tail_count Number of latest entries to retrieve.
+ * @param out Output array of entries.
+ * @param max_entries Capacity of the output array.
+ * @return Number of entries copied to output.
+ */
+uint32_t bsp_flash_sensor_read_latest(const bsp_flash_region_t *r,
+                                      uint32_t                  tail_count,
+                                      bsp_flash_data_sensor_t  *out,
+                                      uint32_t                  max_entries);
+/**
+ * @brief Read entries with timestamp ≥ now - duration_sec.
+ * @param r Flash region pointer.
+ * @param now_ts Current timestamp (e.g. from RTC).
+ * @param duration_sec Time window (e.g. 12h = 43200).
+ * @param out Output array of entries.
+ * @param max_entries Capacity of output array.
+ * @return Number of entries read (in reverse time order).
+ */
+uint32_t bsp_flash_sensor_read_recent(const bsp_flash_region_t *r,
+                                      uint32_t                  now_ts,
+                                      uint32_t                  duration_sec,
+                                      bsp_flash_data_sensor_t  *out,
+                                      uint32_t                  max_entries);
+#endif  // __BSP_FLASH_CONFIG_H
+/* End of file -------------------------------------------------------- */
